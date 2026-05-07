@@ -1,0 +1,51 @@
+id = "gitzed"
+name = "Gitzed"
+version = "0.1.0"
+schema_version = 1
+authors = ["Sandipan Kundu <sandipank.dev@gmail.com>"]
+description = "Deep Git insights for Zed: blame, authorship, commit explanations, file history, changelogs, and repository intelligence."
+repository = "https://github.com/your-name/gitzed"
+
+[[capabilities]]
+kind = "process:exec"
+command = "git"
+args = ["**"]
+
+[[capabilities]]
+kind = "process:exec"
+command = "gitzed"
+args = ["**"]
+
+[context_servers.gitzed]
+
+[slash_commands.gitzed-file]
+description = "Explain a file's Git history, authorship, churn, and risk notes"
+requires_argument = true
+
+[slash_commands.gitzed-commit]
+description = "Explain a commit SHA with changed files, refs, links, and risk notes"
+requires_argument = true
+
+[slash_commands.gitzed-blame]
+description = "Explain blame metadata for a file line range: <path> <start> <end>"
+requires_argument = true
+
+[slash_commands.gitzed-timeline]
+description = "Show a chronological file evolution timeline"
+requires_argument = true
+
+[slash_commands.gitzed-changelog]
+description = "Generate a markdown changelog for a rev range such as main..HEAD"
+requires_argument = true
+
+[slash_commands.gitzed-contributors]
+description = "Show contributor ownership by folder or repository"
+requires_argument = false
+
+[slash_commands.gitzed-risky]
+description = "Find high-churn, multi-author, bug-prone files"
+requires_argument = false
+
+[slash_commands.gitzed-branches]
+description = "Summarize stale branches and ahead/behind state"
+requires_argument = false
