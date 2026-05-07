@@ -1,6 +1,6 @@
 use crate::GitRunner;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub enum Provider {
     GitHub,
     GitLab,
@@ -52,7 +52,7 @@ impl RemoteInfo {
     pub fn pr_search_url(&self, sha_or_text: &str) -> Option<String> {
         let base = self.web_base.as_ref()?;
         Some(match self.provider {
-            Provider::GitHub => format!("{base}/pulls?q={sha_or_text}"),
+            Provider::GitHub => format!("{base}/pulls?q={sha_or_text}+is%3Apr"),
             Provider::GitLab => format!("{base}/-/merge_requests?scope=all&search={sha_or_text}"),
             Provider::Bitbucket => format!("{base}/pull-requests?search={sha_or_text}"),
             Provider::AzureDevOps => format!("{base}/pullrequests?_a=mine&search={sha_or_text}"),
@@ -76,7 +76,7 @@ pub fn detect(git: &GitRunner) -> RemoteInfo {
 
     let (provider, web_base) = url
         .as_ref()
-        .and_then(|url| parse_remote_url(url))
+        .and_then(|url| parse_remote(url))
         .unwrap_or((Provider::Unknown, None));
 
     RemoteInfo {
@@ -88,7 +88,7 @@ pub fn detect(git: &GitRunner) -> RemoteInfo {
     }
 }
 
-fn parse_remote_url(url: &str) -> Option<(Provider, Option<String>)> {
+pub fn parse_remote(url: &str) -> Option<(Provider, Option<String>)> {
     let normalized = normalize_git_url(url)?;
     let provider = if normalized.contains("github.com/") {
         Provider::GitHub

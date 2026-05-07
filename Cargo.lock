@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "gitzed"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -286,15 +286,16 @@ dependencies = [
 
 [[package]]
 name = "gitzed-core"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror",
 ]
 
 [[package]]
 name = "gitzed_zed"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "zed_extension_api",
 ]

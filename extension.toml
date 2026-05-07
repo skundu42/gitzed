@@ -1,6 +1,6 @@
 id = "gitzed"
 name = "Gitzed"
-version = "0.1.0"
+version = "0.4.0"
 schema_version = 1
 authors = ["Sandipan Kundu <sandipank.dev@gmail.com>"]
 description = "Deep Git insights for Zed: blame, authorship, commit explanations, file history, changelogs, and repository intelligence."
@@ -18,9 +18,17 @@ args = ["**"]
 
 [context_servers.gitzed]
 
+[slash_commands.gitzed-github]
+description = "Render a GitHub-focused repository dashboard with links, HEAD context, risk queue, ownership, and branch cleanup"
+requires_argument = false
+
 [slash_commands.gitzed-file]
 description = "Explain a file's Git history, authorship, churn, and risk notes"
 requires_argument = true
+
+[slash_commands.gitzed-discover]
+description = "Discover repository root, branch, remotes, dirty state, default branch, and provider details"
+requires_argument = false
 
 [slash_commands.gitzed-commit]
 description = "Explain a commit SHA with changed files, refs, links, and risk notes"
@@ -28,6 +36,14 @@ requires_argument = true
 
 [slash_commands.gitzed-blame]
 description = "Explain blame metadata for a file line range: <path> <start> <end>"
+requires_argument = true
+
+[slash_commands.gitzed-related]
+description = "Find related commits for a file and optional line range: <path> [start] [end]"
+requires_argument = true
+
+[slash_commands.gitzed-previous]
+description = "Show previous parent revision content for selected lines: <path> <start> <end>"
 requires_argument = true
 
 [slash_commands.gitzed-timeline]
@@ -49,3 +65,15 @@ requires_argument = false
 [slash_commands.gitzed-branches]
 description = "Summarize stale branches and ahead/behind state"
 requires_argument = false
+
+[slash_commands.gitzed-remote]
+description = "Look up remote commit, PR, and issue context for a SHA/ref"
+requires_argument = true
+
+[slash_commands.gitzed-ai-file]
+description = "Run the configured AI command over file-history facts"
+requires_argument = true
+
+[slash_commands.gitzed-ai-commit]
+description = "Run the configured AI command over commit facts"
+requires_argument = true

@@ -18,14 +18,21 @@ impl zed::Extension for GitzedExtension {
         let worktree = worktree.ok_or_else(|| "Gitzed needs an open Zed worktree".to_string())?;
         let repo = repo_root(worktree)?;
         let output = match command.name.as_str() {
+            "gitzed-github" => run_cli(&repo, &["github-dashboard"], &args)?,
+            "gitzed-discover" => run_cli(&repo, &["discover"], &args)?,
             "gitzed-file" => run_cli(&repo, &["explain-file"], &args)?,
             "gitzed-commit" => run_cli(&repo, &["explain-commit"], &args)?,
             "gitzed-blame" => run_cli(&repo, &["blame-range"], &args)?,
+            "gitzed-related" => run_cli(&repo, &["related-commits"], &args)?,
+            "gitzed-previous" => run_cli(&repo, &["previous-version"], &args)?,
             "gitzed-timeline" => run_cli(&repo, &["file-timeline"], &args)?,
             "gitzed-changelog" => run_cli(&repo, &["changelog"], &args)?,
             "gitzed-contributors" => run_cli(&repo, &["contributor-map"], &args)?,
             "gitzed-risky" => run_cli(&repo, &["risky-files"], &args)?,
-            "gitzed-branches" => run_cli(&repo, &["stale-branches"], &args)?,
+            "gitzed-branches" => run_cli(&repo, &["branch-summary"], &args)?,
+            "gitzed-remote" => run_cli(&repo, &["remote-context"], &args)?,
+            "gitzed-ai-file" => run_cli(&repo, &["ai-explain-file"], &args)?,
+            "gitzed-ai-commit" => run_cli(&repo, &["ai-explain-commit"], &args)?,
             name => return Err(format!("unknown Gitzed slash command: {name}")),
         };
 

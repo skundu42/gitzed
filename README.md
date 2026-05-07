@@ -34,11 +34,17 @@ Run common commands:
 
 ```sh
 target/debug/gitzed -C /path/to/repo explain-file src/main.rs
+target/debug/gitzed -C /path/to/repo discover
+target/debug/gitzed -C /path/to/repo github-dashboard
 target/debug/gitzed -C /path/to/repo blame-range src/main.rs 10 30
+target/debug/gitzed -C /path/to/repo related-commits src/main.rs 10 30
+target/debug/gitzed -C /path/to/repo previous-version src/main.rs 10 30
 target/debug/gitzed -C /path/to/repo explain-commit abc123
+target/debug/gitzed -C /path/to/repo remote-context abc123
 target/debug/gitzed -C /path/to/repo file-timeline src/main.rs
 target/debug/gitzed -C /path/to/repo contributor-map src
 target/debug/gitzed -C /path/to/repo changelog main..HEAD
+target/debug/gitzed -C /path/to/repo ai-explain-file src/main.rs
 target/debug/gitzed -C /path/to/repo risky-files
 target/debug/gitzed -C /path/to/repo branch-summary
 ```
@@ -54,13 +60,20 @@ target/debug/gitzed -C /path/to/repo json explain-file src/main.rs
 The extension exposes these slash commands in the Agent Panel:
 
 - `/gitzed-file <path>`
+- `/gitzed-github`
+- `/gitzed-discover`
 - `/gitzed-commit <sha>`
 - `/gitzed-blame <path> <start> <end>`
+- `/gitzed-related <path> [start] [end]`
+- `/gitzed-previous <path> <start> <end>`
 - `/gitzed-timeline <path>`
 - `/gitzed-changelog <range>`
 - `/gitzed-contributors [path]`
 - `/gitzed-risky`
 - `/gitzed-branches`
+- `/gitzed-remote <sha>`
+- `/gitzed-ai-file <path>`
+- `/gitzed-ai-commit <sha>`
 
 The slash-command wrapper invokes `gitzed`, so install or symlink the CLI onto your `PATH` before using the dev extension:
 
@@ -81,9 +94,16 @@ gitzed mcp-server
 Tools exposed:
 
 - `git_explain_file`
+- `git_github_dashboard`
 - `git_explain_commit`
 - `git_blame_range`
+- `git_discover_repo`
+- `git_related_commits`
+- `git_previous_version`
 - `git_generate_changelog`
+- `git_remote_context`
+- `git_ai_explain_file`
+- `git_ai_explain_commit`
 - `git_find_risky_files`
 - `git_branch_summary`
 - `git_contributor_map`
@@ -99,7 +119,17 @@ Gitzed detects `origin` and generates unauthenticated links for:
 - Bitbucket commits and files
 - Azure DevOps commit/file-style links where possible
 
-Authenticated PR/issue API lookups are intentionally not part of v0.1. The first version generates deterministic links and issue references from commit messages without storing tokens.
+Remote context lookup supports unauthenticated GitHub and GitLab API calls when `curl` is available. Configure `remote_token_env` to name an environment variable containing a GitHub token or GitLab token for higher rate limits and private repositories. Bitbucket and Azure DevOps currently fall back to deterministic generated links.
+
+## GitHub Dashboard
+
+For the richest current Zed UI, use `/gitzed-github` or:
+
+```sh
+gitzed -C /path/to/repo github-dashboard
+```
+
+This renders a GitHub-focused markdown dashboard with repository links, PR/issue/action shortcuts, HEAD remote context, risky files, ownership hotspots, and stale branch cleanup recommendations. It is designed for the Zed Agent/slash-command markdown surface while native panels and editor decorations remain blocked by public Zed APIs.
 
 ## Development
 
@@ -118,7 +148,49 @@ rustup target add wasm32-wasip1
 cargo check --target wasm32-wasip1 -p gitzed_zed
 ```
 
+## Configuration
+
+Gitzed v0.2 reads optional configuration from `.gitzed.json` and `.zed/gitzed.json` in the repository root. Later files override earlier files.
+
+```json
+{
+  "max_commits": 5000,
+  "stale_branch_days": 30,
+  "enable_cache": true,
+  "cache_dir": ".git/gitzed-cache",
+  "risky_file_limit": 25,
+  "contributor_area_depth": 2,
+  "remote_token_env": "GITHUB_TOKEN",
+  "ai_command": ["your-ai-command", "--summarize-git-history"],
+  "risk_keywords": ["fix", "bug", "regression", "hotfix", "revert"],
+  "ignore_authors": ["dependabot[bot]", "renovate[bot]"],
+  "ignore_paths": ["dist/", "node_modules/", "target/"]
+}
+```
+
+The cache stores expensive read-only Git command output by repo root, `HEAD`, and command arguments. It defaults to `.git/gitzed-cache`.
+
+`ai_command` is intentionally provider-neutral. Gitzed passes markdown facts to the configured command on stdin and prints stdout, so teams can plug in OpenAI, local models, or an internal summarizer without hardcoding secrets in the extension.
+
 ## Roadmap
+
+Shipped in v0.2:
+
+- Rename-aware file history with explicit rename events
+- Cache-backed expensive Git reads
+- Config file support
+- Branch ahead/behind summaries
+- Stale branch cleanup recommendations
+- More precise risky-file scoring and notes
+
+Shipped in v0.4:
+
+- Repository discovery report
+- Related commits for file and optional line ranges
+- Previous-version preview for selected lines
+- Remote context lookup for GitHub and GitLab PR/issue context
+- Optional AI summaries through a configured external command
+- Expanded MCP tools and Zed slash commands for the new workflows
 
 v0.1:
 
@@ -131,21 +203,7 @@ v0.1:
 - Zed slash commands
 - MCP tools
 
-v0.2:
-
-- Rename-aware history improvements
-- Cached blame/log parsing
-- Branch ahead/behind summaries
-- Better stale branch cleanup recommendations
-- More precise risk scoring
-
-v0.3:
-
-- Optional AI summaries layered on local Git facts
-- Remote provider API lookups with explicit token settings
-- PR and issue context enrichment
-
-v1.0, pending Zed APIs:
+Still pending upstream Zed APIs:
 
 - Gitzed panel
 - Commit graph

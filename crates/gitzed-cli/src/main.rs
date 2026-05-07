@@ -24,6 +24,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    GithubDashboard,
+    Discover,
     ExplainFile {
         path: String,
     },
@@ -31,6 +33,16 @@ enum Commands {
         sha: String,
     },
     BlameRange {
+        path: String,
+        start: u32,
+        end: u32,
+    },
+    RelatedCommits {
+        path: String,
+        start: Option<u32>,
+        end: Option<u32>,
+    },
+    PreviousVersion {
         path: String,
         start: u32,
         end: u32,
@@ -47,6 +59,18 @@ enum Commands {
     RiskyFiles,
     StaleBranches,
     BranchSummary,
+    RemoteContext {
+        sha: String,
+    },
+    AiExplainFile {
+        path: String,
+    },
+    AiExplainCommit {
+        sha: String,
+    },
+    AiChangelog {
+        range: String,
+    },
     Json {
         #[command(subcommand)]
         command: JsonCommands,
@@ -56,14 +80,42 @@ enum Commands {
 
 #[derive(Debug, Subcommand)]
 enum JsonCommands {
-    ExplainFile { path: String },
-    ExplainCommit { sha: String },
-    BlameRange { path: String, start: u32, end: u32 },
-    FileTimeline { path: String },
-    ContributorMap { path: Option<String> },
-    Changelog { range: String },
+    Discover,
+    ExplainFile {
+        path: String,
+    },
+    ExplainCommit {
+        sha: String,
+    },
+    BlameRange {
+        path: String,
+        start: u32,
+        end: u32,
+    },
+    RelatedCommits {
+        path: String,
+        start: Option<u32>,
+        end: Option<u32>,
+    },
+    PreviousVersion {
+        path: String,
+        start: u32,
+        end: u32,
+    },
+    FileTimeline {
+        path: String,
+    },
+    ContributorMap {
+        path: Option<String>,
+    },
+    Changelog {
+        range: String,
+    },
     RiskyFiles,
     BranchSummary,
+    RemoteContext {
+        sha: String,
+    },
 }
 
 fn main() -> Result<()> {
@@ -74,6 +126,8 @@ fn main() -> Result<()> {
 
     let scope = Gitzed::open(cli.repo)?;
     match cli.command {
+        Commands::GithubDashboard => println!("{}", github_dashboard(&scope)?),
+        Commands::Discover => println!("{}", render::discovery(&scope.discover()?)),
         Commands::ExplainFile { path } => {
             println!("{}", render::file_insight(&scope.explain_file(&path)?))
         }
@@ -83,6 +137,14 @@ fn main() -> Result<()> {
         Commands::BlameRange { path, start, end } => {
             println!("{}", render::blame(&scope.blame_range(&path, start, end)?))
         }
+        Commands::RelatedCommits { path, start, end } => println!(
+            "{}",
+            render::related_commits(&scope.related_commits(&path, start, end)?)
+        ),
+        Commands::PreviousVersion { path, start, end } => println!(
+            "{}",
+            render::previous_version(&scope.previous_version(&path, start, end)?)
+        ),
         Commands::FileTimeline { path } => {
             println!("{}", render::timeline(&path, &scope.file_timeline(&path)?))
         }
@@ -96,18 +158,53 @@ fn main() -> Result<()> {
         Commands::RiskyFiles => println!("{}", render::risky_files(&scope.risky_files()?)),
         Commands::StaleBranches => println!("{}", render::stale_branches(&scope.stale_branches()?)),
         Commands::BranchSummary => println!("{}", render::branch_summary(&scope.branch_summary()?)),
+        Commands::RemoteContext { sha } => {
+            println!("{}", render::remote_context(&scope.remote_context(&sha)?))
+        }
+        Commands::AiExplainFile { path } => {
+            let markdown = render::file_insight(&scope.explain_file(&path)?);
+            println!("{}", scope.ai_summary(&format!("file {path}"), &markdown)?)
+        }
+        Commands::AiExplainCommit { sha } => {
+            let markdown = render::commit_detail(&scope.explain_commit(&sha)?);
+            println!("{}", scope.ai_summary(&format!("commit {sha}"), &markdown)?)
+        }
+        Commands::AiChangelog { range } => {
+            let markdown = render::changelog(&scope.changelog(&range)?);
+            println!(
+                "{}",
+                scope.ai_summary(&format!("changelog {range}"), &markdown)?
+            )
+        }
         Commands::Json { command } => print_json(&scope, command)?,
         Commands::McpServer => unreachable!(),
     }
     Ok(())
 }
 
+fn github_dashboard(scope: &Gitzed) -> Result<String> {
+    Ok(render::github_dashboard(
+        &scope.discover()?,
+        &scope.branch_summary()?,
+        &scope.remote_context("HEAD")?,
+        &scope.risky_files()?,
+        &scope.contributor_map(None)?,
+    ))
+}
+
 fn print_json(scope: &Gitzed, command: JsonCommands) -> Result<()> {
     let value = match command {
+        JsonCommands::Discover => serde_json::to_value(scope.discover()?)?,
         JsonCommands::ExplainFile { path } => serde_json::to_value(scope.explain_file(&path)?)?,
         JsonCommands::ExplainCommit { sha } => serde_json::to_value(scope.explain_commit(&sha)?)?,
         JsonCommands::BlameRange { path, start, end } => {
             serde_json::to_value(scope.blame_range(&path, start, end)?)?
+        }
+        JsonCommands::RelatedCommits { path, start, end } => {
+            serde_json::to_value(scope.related_commits(&path, start, end)?)?
+        }
+        JsonCommands::PreviousVersion { path, start, end } => {
+            serde_json::to_value(scope.previous_version(&path, start, end)?)?
         }
         JsonCommands::FileTimeline { path } => serde_json::to_value(scope.file_timeline(&path)?)?,
         JsonCommands::ContributorMap { path } => {
@@ -116,6 +213,7 @@ fn print_json(scope: &Gitzed, command: JsonCommands) -> Result<()> {
         JsonCommands::Changelog { range } => serde_json::to_value(scope.changelog(&range)?)?,
         JsonCommands::RiskyFiles => serde_json::to_value(scope.risky_files()?)?,
         JsonCommands::BranchSummary => serde_json::to_value(scope.branch_summary()?)?,
+        JsonCommands::RemoteContext { sha } => serde_json::to_value(scope.remote_context(&sha)?)?,
     };
     println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(())
@@ -201,6 +299,8 @@ mod mcp {
             Gitzed::open(repo).with_context(|| format!("opening git repository at {repo}"))?;
 
         match name {
+            "git_github_dashboard" => Ok(github_dashboard(&scope)?),
+            "git_discover_repo" => Ok(render::discovery(&scope.discover()?)),
             "git_explain_file" => {
                 let path = required_str(&args, "path")?;
                 Ok(render::file_insight(&scope.explain_file(path)?))
@@ -215,9 +315,39 @@ mod mcp {
                 let end = required_u32(&args, "end")?;
                 Ok(render::blame(&scope.blame_range(path, start, end)?))
             }
+            "git_related_commits" => {
+                let path = required_str(&args, "path")?;
+                let start = optional_u32(&args, "start")?;
+                let end = optional_u32(&args, "end")?;
+                Ok(render::related_commits(
+                    &scope.related_commits(path, start, end)?,
+                ))
+            }
+            "git_previous_version" => {
+                let path = required_str(&args, "path")?;
+                let start = required_u32(&args, "start")?;
+                let end = required_u32(&args, "end")?;
+                Ok(render::previous_version(
+                    &scope.previous_version(path, start, end)?,
+                ))
+            }
             "git_generate_changelog" => {
                 let range = required_str(&args, "range")?;
                 Ok(render::changelog(&scope.changelog(range)?))
+            }
+            "git_remote_context" => {
+                let sha = required_str(&args, "sha")?;
+                Ok(render::remote_context(&scope.remote_context(sha)?))
+            }
+            "git_ai_explain_file" => {
+                let path = required_str(&args, "path")?;
+                let markdown = render::file_insight(&scope.explain_file(path)?);
+                Ok(scope.ai_summary(&format!("file {path}"), &markdown)?)
+            }
+            "git_ai_explain_commit" => {
+                let sha = required_str(&args, "sha")?;
+                let markdown = render::commit_detail(&scope.explain_commit(sha)?);
+                Ok(scope.ai_summary(&format!("commit {sha}"), &markdown)?)
             }
             "git_find_risky_files" => Ok(render::risky_files(&scope.risky_files()?)),
             "git_branch_summary" => Ok(render::branch_summary(&scope.branch_summary()?)),
@@ -231,6 +361,22 @@ mod mcp {
 
     fn tools() -> Value {
         json!([
+            tool(
+                "git_github_dashboard",
+                "Render a GitHub-focused repository dashboard with links, HEAD context, risk queue, ownership, and branch cleanup",
+                json!({
+                    "type": "object",
+                    "properties": { "repo": string("Repository path") }
+                })
+            ),
+            tool(
+                "git_discover_repo",
+                "Discover repo root, branch, remotes, dirty state, default branch, and provider details",
+                json!({
+                    "type": "object",
+                    "properties": { "repo": string("Repository path") }
+                })
+            ),
             tool(
                 "git_explain_file",
                 "Summarize file history, authorship, churn, risk, and remote links",
@@ -264,12 +410,67 @@ mod mcp {
                 })
             ),
             tool(
+                "git_related_commits",
+                "Find related commits for a file and optional line range",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "repo": string("Repository path"),
+                        "path": string("File path"),
+                        "start": { "type": "integer", "description": "Optional 1-based start line" },
+                        "end": { "type": "integer", "description": "Optional 1-based end line" }
+                    },
+                    "required": ["path"]
+                })
+            ),
+            tool(
+                "git_previous_version",
+                "Show the previous parent revision content for selected lines",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "repo": string("Repository path"),
+                        "path": string("File path"),
+                        "start": { "type": "integer", "description": "1-based start line" },
+                        "end": { "type": "integer", "description": "1-based end line" }
+                    },
+                    "required": ["path", "start", "end"]
+                })
+            ),
+            tool(
                 "git_generate_changelog",
                 "Generate a grouped markdown changelog for a rev range",
                 json!({
                     "type": "object",
                     "properties": { "repo": string("Repository path"), "range": string("Revision range, e.g. main..HEAD") },
                     "required": ["range"]
+                })
+            ),
+            tool(
+                "git_remote_context",
+                "Look up remote commit, PR, and issue context where provider APIs are supported",
+                json!({
+                    "type": "object",
+                    "properties": { "repo": string("Repository path"), "sha": string("Commit SHA or ref") },
+                    "required": ["sha"]
+                })
+            ),
+            tool(
+                "git_ai_explain_file",
+                "Run the configured AI command over local file-history facts",
+                json!({
+                    "type": "object",
+                    "properties": { "repo": string("Repository path"), "path": string("File path") },
+                    "required": ["path"]
+                })
+            ),
+            tool(
+                "git_ai_explain_commit",
+                "Run the configured AI command over local commit facts",
+                json!({
+                    "type": "object",
+                    "properties": { "repo": string("Repository path"), "sha": string("Commit SHA") },
+                    "required": ["sha"]
                 })
             ),
             tool(
@@ -319,6 +520,15 @@ mod mcp {
             .and_then(Value::as_u64)
             .ok_or_else(|| anyhow!("missing required integer argument `{name}`"))?;
         u32::try_from(value).map_err(|_| anyhow!("argument `{name}` is too large"))
+    }
+
+    fn optional_u32(args: &Value, name: &str) -> Result<Option<u32>> {
+        let Some(value) = args.get(name).and_then(Value::as_u64) else {
+            return Ok(None);
+        };
+        Ok(Some(
+            u32::try_from(value).map_err(|_| anyhow!("argument `{name}` is too large"))?,
+        ))
     }
 
     fn read_message(reader: &mut impl Read) -> Result<Option<Value>> {

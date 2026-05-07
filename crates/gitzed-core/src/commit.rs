@@ -1,4 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Write,
+    process::{Command, Stdio},
+};
 
 use serde::Serialize;
 
@@ -30,6 +34,9 @@ pub struct FileInsight {
     pub churn_deleted: u64,
     pub bugfix_commits: usize,
     pub risk_level: String,
+    pub rename_count: usize,
+    pub rename_history: Vec<RenameEvent>,
+    pub risk_notes: Vec<String>,
     pub remote_file_url: Option<String>,
 }
 
@@ -39,6 +46,14 @@ pub struct FileTimelineEntry {
     pub added: u64,
     pub deleted: u64,
     pub path: String,
+    pub previous_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RenameEvent {
+    pub commit: GitCommit,
+    pub from: String,
+    pub to: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -88,6 +103,27 @@ pub struct RiskyFile {
     pub added: u64,
     pub deleted: u64,
     pub score: usize,
+    pub risk_level: String,
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RelatedCommit {
+    pub commit: GitCommit,
+    pub reason: String,
+    pub touched_path: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PreviousVersion {
+    pub path: String,
+    pub start: u32,
+    pub end: u32,
+    pub blamed_commit: String,
+    pub parent_commit: Option<String>,
+    pub previous_content: Option<String>,
+    pub remote_url: Option<String>,
+    pub note: Option<String>,
 }
 
 pub fn file_insight(
@@ -116,7 +152,14 @@ pub fn file_insight(
     top_authors.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     top_authors.truncate(8);
 
-    let risk_level = risk_level(timeline.len(), top_authors.len(), bugfix_commits);
+    let risk_level = risk_level(timeline.len(), author_count, bugfix_commits);
+    let rename_history = rename_history(git, settings, path, remote)?;
+    let risk_notes = file_risk_notes(
+        timeline.len(),
+        author_count,
+        bugfix_commits,
+        &rename_history,
+    );
     let first_commit = timeline.last().map(|entry| entry.commit.clone());
     let recent_commits = timeline
         .iter()
@@ -136,6 +179,9 @@ pub fn file_insight(
         churn_deleted: deleted,
         bugfix_commits,
         risk_level,
+        rename_count: rename_history.len(),
+        rename_history,
+        risk_notes,
         remote_file_url: remote.file_url(head.trim(), path, None),
     })
 }
@@ -168,17 +214,19 @@ pub fn file_timeline(
                     commit,
                     added: 0,
                     deleted: 0,
+                    previous_path: None,
                 });
             }
             current = Some(parse_commit_row(raw, remote)?);
         } else if !line.trim().is_empty() {
             if let Some(last) = current.as_ref() {
-                let (added, deleted, file_path) = parse_numstat(line);
+                let (added, deleted, file_path, previous_path) = parse_numstat_with_rename(line);
                 entries.push(FileTimelineEntry {
                     commit: last.clone(),
                     added,
                     deleted,
                     path: file_path.unwrap_or_else(|| path.to_string()),
+                    previous_path,
                 });
                 current = None;
             }
@@ -190,6 +238,7 @@ pub fn file_timeline(
             commit,
             added: 0,
             deleted: 0,
+            previous_path: None,
         });
     }
 
@@ -201,6 +250,53 @@ pub fn file_timeline(
             && !is_ignored_path(&entry.path, &settings.ignore_paths)
     });
     Ok(entries)
+}
+
+pub fn rename_history(
+    git: &GitRunner,
+    settings: &Settings,
+    path: &str,
+    remote: &RemoteInfo,
+) -> Result<Vec<RenameEvent>> {
+    let max_count = format!("--max-count={}", settings.max_commits);
+    let output = git.run(&[
+        "log",
+        "--follow",
+        "--find-renames",
+        "--date=short",
+        "--name-status",
+        &max_count,
+        "--format=commit:%H%x1f%h%x1f%an%x1f%ae%x1f%ad%x1f%s",
+        "--",
+        path,
+    ])?;
+
+    let mut current: Option<GitCommit> = None;
+    let mut events = Vec::new();
+    for line in output.lines() {
+        if let Some(raw) = line.strip_prefix("commit:") {
+            current = Some(parse_commit_row(raw, remote)?);
+            continue;
+        }
+        if !line.starts_with('R') {
+            continue;
+        }
+        let mut parts = line.split('\t');
+        let _status = parts.next();
+        let from = parts.next().unwrap_or_default();
+        let to = parts.next().unwrap_or_default();
+        if from.is_empty() || to.is_empty() {
+            continue;
+        }
+        if let Some(commit) = current.clone() {
+            events.push(RenameEvent {
+                commit,
+                from: from.to_string(),
+                to: to.to_string(),
+            });
+        }
+    }
+    Ok(events)
 }
 
 pub fn commit_detail(git: &GitRunner, sha: &str, remote: &RemoteInfo) -> Result<CommitDetail> {
@@ -236,7 +332,7 @@ pub fn commit_detail(git: &GitRunner, sha: &str, remote: &RemoteInfo) -> Result<
         .lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
-            let (added, deleted, path) = parse_numstat_optional(line);
+            let (added, deleted, path, _) = parse_numstat_optional(line);
             FileChange {
                 path: path.unwrap_or_default(),
                 added,
@@ -351,6 +447,114 @@ pub fn blame_range(
     Ok(lines)
 }
 
+pub fn related_commits(
+    git: &GitRunner,
+    settings: &Settings,
+    path: &str,
+    start: Option<u32>,
+    end: Option<u32>,
+    remote: &RemoteInfo,
+) -> Result<Vec<RelatedCommit>> {
+    let mut seen = HashSet::new();
+    let mut related = Vec::new();
+
+    if let (Some(start), Some(end)) = (start, end) {
+        for line in blame_range(git, path, start, end, remote)? {
+            if seen.insert(line.sha.clone()) {
+                related.push(RelatedCommit {
+                    commit: commit_summary(git, &line.sha, remote)?,
+                    reason: format!("currently blamed for line {}", line.line),
+                    touched_path: path.to_string(),
+                });
+            }
+        }
+    }
+
+    let max_count = format!("--max-count={}", settings.max_commits.min(50));
+    let output = git.run(&[
+        "log",
+        "--date=short",
+        "--name-only",
+        &max_count,
+        "--format=commit:%H%x1f%h%x1f%an%x1f%ae%x1f%ad%x1f%s",
+        "--",
+        path,
+    ])?;
+    let mut current: Option<GitCommit> = None;
+    for line in output.lines() {
+        if let Some(raw) = line.strip_prefix("commit:") {
+            current = Some(parse_commit_row(raw, remote)?);
+            continue;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(commit) = current.take() {
+            if seen.insert(commit.sha.clone()) {
+                related.push(RelatedCommit {
+                    commit,
+                    reason: "recent commit touching the same file".to_string(),
+                    touched_path: line.to_string(),
+                });
+            }
+        }
+        if related.len() >= 25 {
+            break;
+        }
+    }
+    Ok(related)
+}
+
+pub fn previous_version(
+    git: &GitRunner,
+    path: &str,
+    start: u32,
+    end: u32,
+    remote: &RemoteInfo,
+) -> Result<PreviousVersion> {
+    let blamed = blame_range(git, path, start, end, remote)?;
+    let Some(first) = blamed.first() else {
+        return Ok(PreviousVersion {
+            path: path.to_string(),
+            start,
+            end,
+            blamed_commit: String::new(),
+            parent_commit: None,
+            previous_content: None,
+            remote_url: None,
+            note: Some("No blame data found for the requested line range.".to_string()),
+        });
+    };
+
+    let parent = git
+        .run(&["rev-parse", &format!("{}^", first.sha)])
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let previous_content = parent
+        .as_ref()
+        .and_then(|parent| git.run(&["show", &format!("{parent}:{path}")]).ok())
+        .map(|content| slice_lines(&content, start, end));
+    let note = if parent.is_none() {
+        Some("The blamed commit has no parent; this is likely the file introduction.".to_string())
+    } else if previous_content.is_none() {
+        Some("Could not read the same path from the parent commit; the file may have been renamed or created there.".to_string())
+    } else {
+        None
+    };
+
+    Ok(PreviousVersion {
+        path: path.to_string(),
+        start,
+        end,
+        blamed_commit: first.sha.clone(),
+        parent_commit: parent.clone(),
+        previous_content,
+        remote_url: parent.and_then(|parent| remote.file_url(&parent, path, Some(start))),
+        note,
+    })
+}
+
 pub fn contributor_map(
     git: &GitRunner,
     settings: &Settings,
@@ -378,7 +582,7 @@ pub fn contributor_map(
             if is_ignored_path(&file_path, &settings.ignore_paths) {
                 continue;
             }
-            let area = area_for_path(&file_path);
+            let area = area_for_path(&file_path, settings.contributor_area_depth);
             *ownership
                 .entry(area)
                 .or_default()
@@ -443,6 +647,7 @@ pub fn risky_files(git: &GitRunner, settings: &Settings) -> Result<Vec<RiskyFile
                 + authors * 3
                 + acc.bugfix_commits * 5
                 + ((acc.added + acc.deleted) / 500) as usize;
+            let notes = risky_file_notes(&acc, authors);
             RiskyFile {
                 path,
                 commits: acc.commits,
@@ -451,12 +656,14 @@ pub fn risky_files(git: &GitRunner, settings: &Settings) -> Result<Vec<RiskyFile
                 added: acc.added,
                 deleted: acc.deleted,
                 score,
+                risk_level: score_to_risk_level(score).to_string(),
+                notes,
             }
         })
         .filter(|file| file.score >= 8)
         .collect();
     risky.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.path.cmp(&b.path)));
-    risky.truncate(25);
+    risky.truncate(settings.risky_file_limit);
     Ok(risky)
 }
 
@@ -477,24 +684,112 @@ fn parse_commit_row(raw: &str, remote: &RemoteInfo) -> Result<GitCommit> {
     })
 }
 
+fn commit_summary(git: &GitRunner, sha: &str, remote: &RemoteInfo) -> Result<GitCommit> {
+    let output = git.run(&[
+        "show",
+        "-s",
+        "--date=short",
+        "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%ad%x1f%s",
+        sha,
+    ])?;
+    parse_commit_row(output.trim(), remote)
+}
+
+pub fn ai_summary(command: Option<&[String]>, subject: &str, markdown: &str) -> Result<String> {
+    let Some(command) = command else {
+        return Ok(format!(
+            "# AI Summary: {subject}\n\nAI summaries are disabled. Configure `ai_command` in `.gitzed.json` with a command that reads markdown facts from stdin and writes a summary to stdout.\n"
+        ));
+    };
+    let Some((program, args)) = command.split_first() else {
+        return Err(GitzedError::InvalidInput(
+            "`ai_command` must contain at least one program name".to_string(),
+        ));
+    };
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    {
+        let stdin = child.stdin.as_mut().ok_or_else(|| {
+            GitzedError::InvalidInput("failed to open ai command stdin".to_string())
+        })?;
+        stdin.write_all(markdown.as_bytes())?;
+    }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        return Err(GitzedError::InvalidInput(format!(
+            "ai command failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+fn slice_lines(content: &str, start: u32, end: u32) -> String {
+    content
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let line_no = u32::try_from(index + 1).ok()?;
+            (line_no >= start && line_no <= end).then_some(line)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn parse_numstat(line: &str) -> (u64, u64, Option<String>) {
-    let (added, deleted, path) = parse_numstat_optional(line);
+    let (added, deleted, path, _) = parse_numstat_optional(line);
     (added.unwrap_or(0), deleted.unwrap_or(0), path)
 }
 
-fn parse_numstat_optional(line: &str) -> (Option<u64>, Option<u64>, Option<String>) {
+fn parse_numstat_with_rename(line: &str) -> (u64, u64, Option<String>, Option<String>) {
+    let (added, deleted, path, previous_path) = parse_numstat_optional(line);
+    (
+        added.unwrap_or(0),
+        deleted.unwrap_or(0),
+        path,
+        previous_path,
+    )
+}
+
+fn parse_numstat_optional(
+    line: &str,
+) -> (Option<u64>, Option<u64>, Option<String>, Option<String>) {
     let mut parts = line.split('\t');
     let added = parts.next().and_then(|value| value.parse::<u64>().ok());
     let deleted = parts.next().and_then(|value| value.parse::<u64>().ok());
-    let path = parts.next().map(normalize_git_path);
-    (added, deleted, path)
+    let raw_path = parts.next();
+    let (path, previous_path) = raw_path
+        .map(normalize_git_path)
+        .map(|parsed| (Some(parsed.0), parsed.1))
+        .unwrap_or((None, None));
+    (added, deleted, path, previous_path)
 }
 
-fn normalize_git_path(path: &str) -> String {
-    if let Some((_, to)) = path.split_once(" => ") {
-        return to.trim_matches(['{', '}']).to_string();
+fn normalize_git_path(path: &str) -> (String, Option<String>) {
+    if let Some((from, to)) = expand_rename_path(path) {
+        return (to, Some(from));
     }
-    path.to_string()
+    (path.to_string(), None)
+}
+
+fn expand_rename_path(path: &str) -> Option<(String, String)> {
+    if let (Some(open), Some(close)) = (path.find('{'), path.find('}')) {
+        let prefix = &path[..open];
+        let suffix = &path[close + 1..];
+        let inside = &path[open + 1..close];
+        let (from, to) = inside.split_once(" => ")?;
+        return Some((
+            format!("{prefix}{from}{suffix}"),
+            format!("{prefix}{to}{suffix}"),
+        ));
+    }
+
+    let (from, to) = path.split_once(" => ")?;
+    Some((from.to_string(), to.to_string()))
 }
 
 fn required<'a>(value: Option<&'a str>, name: &str) -> Result<&'a str> {
@@ -503,11 +798,15 @@ fn required<'a>(value: Option<&'a str>, name: &str) -> Result<&'a str> {
 
 fn risk_level(commits: usize, authors: usize, bugfix_commits: usize) -> String {
     let score = commits / 10 + authors * 2 + bugfix_commits * 3;
+    score_to_risk_level(score).to_string()
+}
+
+fn score_to_risk_level(score: usize) -> &'static str {
     match score {
-        0..=5 => "Low".to_string(),
-        6..=14 => "Medium".to_string(),
-        15..=30 => "Medium-high".to_string(),
-        _ => "High".to_string(),
+        0..=5 => "Low",
+        6..=14 => "Medium",
+        15..=30 => "Medium-high",
+        _ => "High",
     }
 }
 
@@ -518,13 +817,57 @@ fn is_ignored_path(path: &str, patterns: &[String]) -> bool {
     })
 }
 
-fn area_for_path(path: &str) -> String {
-    let mut parts = path.split('/');
-    match (parts.next(), parts.next()) {
-        (Some(first), Some(second)) => format!("{first}/{second}"),
-        (Some(first), None) => first.to_string(),
-        _ => ".".to_string(),
+fn area_for_path(path: &str, depth: usize) -> String {
+    let parts: Vec<_> = path.split('/').take(depth.max(1)).collect();
+    if parts.is_empty() {
+        ".".to_string()
+    } else {
+        parts.join("/")
     }
+}
+
+fn file_risk_notes(
+    commits: usize,
+    authors: usize,
+    bugfix_commits: usize,
+    rename_history: &[RenameEvent],
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    if commits >= 50 {
+        notes.push("High commit count; inspect recent edits before refactors.".to_string());
+    }
+    if authors >= 8 {
+        notes.push("Many authors touched this file; ownership may be diffuse.".to_string());
+    }
+    if bugfix_commits >= 5 {
+        notes.push("Several bugfix-like commits; check regression history.".to_string());
+    }
+    if !rename_history.is_empty() {
+        notes.push(
+            "File has rename history; use timeline when searching older changes.".to_string(),
+        );
+    }
+    if notes.is_empty() {
+        notes.push("No major file-level risk signals from the configured heuristics.".to_string());
+    }
+    notes
+}
+
+fn risky_file_notes(acc: &FileRiskAccumulator, authors: usize) -> Vec<String> {
+    let mut notes = Vec::new();
+    if acc.commits >= 20 {
+        notes.push("high churn".to_string());
+    }
+    if authors >= 5 {
+        notes.push("many authors".to_string());
+    }
+    if acc.bugfix_commits >= 3 {
+        notes.push("bugfix cluster".to_string());
+    }
+    if acc.added + acc.deleted >= 2_000 {
+        notes.push("large line movement".to_string());
+    }
+    notes
 }
 
 fn unix_seconds_to_utc_date(seconds: &str) -> Option<String> {
@@ -600,6 +943,18 @@ mod tests {
         assert_eq!(
             parse_numstat("-\t-\timage.png"),
             (0, 0, Some("image.png".to_string()))
+        );
+    }
+
+    #[test]
+    fn expands_rename_paths() {
+        assert_eq!(
+            expand_rename_path("src/{old.rs => main.rs}"),
+            Some(("src/old.rs".to_string(), "src/main.rs".to_string()))
+        );
+        assert_eq!(
+            expand_rename_path("old.rs => main.rs"),
+            Some(("old.rs".to_string(), "main.rs".to_string()))
         );
     }
 
